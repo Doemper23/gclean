@@ -43,6 +43,11 @@ function toast(msg, ms = 3500) {
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
 }
 function show(id, on = true) { $(id).hidden = !on; }
+function setStatus(msg, kind = '') {
+  const el = $('#scanStatus');
+  el.hidden = !msg; el.className = 'status ' + kind; el.innerHTML = msg || '';
+  if (msg) el.scrollIntoView({ block: 'nearest' });
+}
 
 function modal(html, buttons) {
   return new Promise((resolve) => {
@@ -173,7 +178,13 @@ async function g(path, { method = 'GET', query, body, raw = false } = {}) {
     const retryable = res.status === 429 || res.status >= 500 || (res.status === 403 && /rateLimit|userRateLimit|quota/i.test(reason));
     if (retryable && attempt < 6) { nextSlot = Date.now() + 1000 * 2 ** attempt; await sleep(1000 * 2 ** attempt + Math.random() * 300); continue; }
     if (res.status === 404 && path.startsWith('messages/')) return null;
-    throw new Error(`Gmail API hiba (${res.status}): ${err.message || res.statusText}`);
+    const raw = err.message || res.statusText;
+    let hint = '';
+    if (/has not been used|is disabled|accessNotConfigured|SERVICE_DISABLED/i.test(raw + reason + JSON.stringify(err.details || '')))
+      hint = ' → A Gmail API nincs bekapcsolva a Google Cloud projektben: APIs & Services → Library → Gmail API → Enable (utána 1–2 perc).';
+    else if (/insufficient|scope/i.test(raw + reason)) hint = ' → Hiányzik a Gmail-jogosultság: kattints a „Kijelentkezés a Gmailből”, majd csatlakozz újra, és pipáld be az összes engedélyt.';
+    else if (res.status === 403) hint = ' → Ellenőrizd, hogy a Gmail API be van kapcsolva, és hogy a címed szerepel a Test users között.';
+    throw new Error(`Gmail API hiba (${res.status}): ${raw}${hint}`);
   }
 }
 
@@ -277,13 +288,14 @@ async function fetchMetaMany(ids, prefix, headers, label) {
 async function scan() {
   if (state.busy) return;
   if (!tokenValid()) { await connect(); if (!tokenValid()) return; }
-  state.busy = true; state.cancel = false;
+  state.busy = true; state.cancel = false; setStatus('');
   $('#btnScan').disabled = true; show('#btnCancel');
   const max = Number($('#scanMax').value);
   const extra = $('#scanQuery').value.trim();
   try {
     progress('Levéllista lekérése…', 0);
     const ids = await listIds(extra, max, (n) => progress(`Levéllista lekérése… ${fmtNum(n)}`, null));
+    if (!ids.length) { setStatus('A Gmail 0 levelet adott vissza erre a keresésre. Ha szűkítést adtál meg, töröld, és próbáld újra.', 'warn'); return; }
     const mp = pfx('m');
     const have = new Set((await dbAllKeys(mp)).map((k) => k.slice(mp.length)));
     const missing = ids.filter((id) => !have.has(id));
@@ -306,11 +318,14 @@ async function scan() {
     localStorage.setItem('gclean_scan_' + state.account, JSON.stringify(meta));
     state.sel.senders.clear(); state.sel.subjects.clear();
     analyze(); render();
-    toast(`Kész: ${fmtNum(state.records.length)} levél átfésülve.`);
+    const junk = state.senders.filter((x) => x.verdict === 'junk');
+    setStatus(`✅ Kész: <b>${fmtNum(state.records.length)}</b> levél átfésülve, ${fmtNum(state.senders.length)} feladó, ebből <b>${fmtNum(junk.length)} szemét-gyanús</b> (${fmtNum(junk.reduce((a, x) => a + x.count, 0))} levél). Az eredmény lent, az Áttekintés / Feladók / Ismétlődő tárgyak fülön van.`, 'ok');
+    $('#results').scrollIntoView({ behavior: 'smooth' });
   } catch (e) {
-    if (e instanceof CancelError) toast('Leállítva. A már letöltött adatok megmaradtak, a következő átfésülés onnan folytatja.');
-    else if (e instanceof AuthError) toast('A Gmail-munkamenet lejárt. Csatlakozz újra, majd indítsd újra az átfésülést – a letöltött rész megmarad.', 8000);
-    else toast(e.message, 8000);
+    console.error('GClean scan', e);
+    if (e instanceof CancelError) setStatus('Leállítva. A már letöltött adatok megmaradtak, a következő átfésülés onnan folytatja.', 'warn');
+    else if (e instanceof AuthError) setStatus('A Gmail-munkamenet lejárt (1 óra). Kattints a „Gmail csatlakoztatása” gombra, majd indítsd újra az átfésülést – a letöltött rész megmarad.', 'err');
+    else setStatus('❌ Az átfésülés nem sikerült. ' + esc(e.message), 'err');
     render();
   } finally {
     state.busy = false; $('#btnScan').disabled = false; show('#btnCancel', false); show('#progress', false);
