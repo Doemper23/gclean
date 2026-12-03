@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>GClean – postafiók-takarító</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/style.css">
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="/favicon.svg" alt="" width="28" height="28"><div><b>GClean</b><small>postafiók-takarító</small></div></div>
+  <div class="acct">
+    <span id="acctEmail"></span>
+    <button id="btnConnect" class="btn primary" hidden>Gmail csatlakoztatása</button>
+    <button id="btnDisconnect" class="btn ghost" hidden>Kijelentkezés a Gmailből</button>
+    <a class="btn ghost" href="https://domapp.link/" title="Vissza az appokhoz">domapp</a>
+  </div>
+</header>
+
+<main>
+  <!-- Beállítás: nincs Google kliens-azonosító -->
+  <section id="setup" class="card" hidden>
+    <h2>Első beállítás: Google OAuth kliens</h2>
+    <p>Az app a böngésződből, közvetlenül a Gmail API-n keresztül éri el a fiókodat. Ehhez egy saját Google OAuth kliens-azonosító kell (egyszeri, ~5 perc). A részletes lépések a repó README-jében vannak; röviden:</p>
+    <ol>
+      <li>Google Cloud Console → új projekt → <i>APIs &amp; Services → Library</i> → <b>Gmail API</b> engedélyezése.</li>
+      <li><i>OAuth consent screen</i>: External, állapot <b>Testing</b>, tesztfelhasználónak add hozzá a saját Gmail-címed.</li>
+      <li><i>Credentials → Create credentials → OAuth client ID</i> → <b>Web application</b>, „Authorized JavaScript origins”: <code id="originHint"></code></li>
+      <li>A kapott Client ID-t illeszd be ide (vagy állítsd be a Pages-projekt <code>GOOGLE_CLIENT_ID</code> változójaként).</li>
+    </ol>
+    <form id="clientIdForm" class="row">
+      <input id="clientIdInput" placeholder="…apps.googleusercontent.com" required>
+      <button class="btn primary">Mentés</button>
+    </form>
+  </section>
+
+  <!-- Csatlakozás előtt -->
+  <section id="welcome" class="card" hidden>
+    <h2>Mit csinál ez az app?</h2>
+    <p>Végignézi a Gmail-fiókod leveleinek <b>fejléceit</b> (feladó, tárgy, méret, címkék, leiratkozási fejléc — a levelek törzsét nem tölti le), összegyűjti az ismétlődő feladókat és tárgyakat, és pontozza, mi lehet <b>feleslegesen tárolt levélszemét</b>. Ezután csoportosan kukába teheted, archiválhatod, olvasottnak jelölheted őket, leiratkozhatsz, vagy szűrőt állíthatsz a jövőbeli levelekre.</p>
+    <ul class="facts">
+      <li>Az adatok a böngésződben maradnak (helyi gyorsítótár), szerverre nem kerülnek.</li>
+      <li>A törlés <b>kukába</b> helyezés: 30 napig visszaállítható, és az app naplójából egy kattintással visszavonható.</li>
+      <li>A csillagozott leveleket alapból nem bántja.</li>
+    </ul>
+    <button id="btnConnect2" class="btn primary big">Gmail csatlakoztatása</button>
+    <p class="muted small">Google „nem ellenőrzött alkalmazás” figyelmeztetést mutat, mert ez a saját, tesztüzemű OAuth kliensed: <i>Speciális → Tovább</i>.</p>
+  </section>
+
+  <!-- Átfésülés -->
+  <section id="scanCard" class="card" hidden>
+    <div class="row wrap">
+      <label>Hány levelet nézzen át?
+        <select id="scanMax">
+          <option value="2000">legutóbbi 2 000</option>
+          <option value="5000" selected>legutóbbi 5 000</option>
+          <option value="10000">legutóbbi 10 000</option>
+          <option value="25000">legutóbbi 25 000</option>
+          <option value="1000000">mindet</option>
+        </select>
+      </label>
+      <label>Szűkítés (Gmail-keresés, nem kötelező)
+        <input id="scanQuery" placeholder="pl. older_than:6m  vagy  in:inbox">
+      </label>
+      <label class="check"><input type="checkbox" id="scanSent" checked> Elküldött leveleim címzettjei = ismerősök</label>
+      <button id="btnScan" class="btn primary">Átfésülés indítása</button>
+      <button id="btnCancel" class="btn ghost" hidden>Leállítás</button>
+    </div>
+    <div id="progress" class="progress" hidden><div class="bar"><span id="progressBar"></span></div><p id="progressText" class="small"></p></div>
+    <p id="scanInfo" class="small muted"></p>
+  </section>
+
+  <section id="results" hidden>
+    <nav class="tabs" role="tablist">
+      <button data-view="overview" class="active">Áttekintés</button>
+      <button data-view="senders">Feladók</button>
+      <button data-view="subjects">Ismétlődő tárgyak</button>
+      <button data-view="log">Napló / visszavonás</button>
+    </nav>
+
+    <div id="view-overview" class="view">
+      <div id="kpis" class="kpis"></div>
+      <div class="grid2">
+        <div class="card"><h3>Legvalószínűbb levélszemét</h3><p class="small muted">Pontszám szerint, a legtöbb helyet foglalók előre.</p><div id="topJunk"></div></div>
+        <div class="card"><h3>Legtöbb helyet foglaló feladók</h3><div id="topSize"></div></div>
+      </div>
+    </div>
+
+    <div id="view-senders" class="view" hidden>
+      <div class="toolbar">
+        <input id="sSearch" type="search" placeholder="Keresés név, cím, domain szerint">
+        <select id="sGroup"><option value="sender">feladónként</option><option value="domain">domainenként</option></select>
+        <select id="sVerdict"><option value="">minden ítélet</option><option value="junk">szemét-gyanús</option><option value="review">átnézendő</option><option value="keep">megtartandó</option></select>
+        <label class="small">min. levél <input id="sMin" type="number" value="2" min="1" style="width:4.5em"></label>
+      </div>
+      <div class="tablewrap"><table id="sTable" class="data"></table></div>
+      <p id="sMore" class="small muted"></p>
+    </div>
+
+    <div id="view-subjects" class="view" hidden>
+      <div class="toolbar">
+        <input id="tSearch" type="search" placeholder="Keresés a tárgyban">
+        <label class="small">min. ismétlődés <input id="tMin" type="number" value="3" min="2" style="width:4.5em"></label>
+      </div>
+      <p class="small muted">A tárgyakat összevonva csoportosítja (számok, dátumok, „Re:/Fwd:” nélkül). A műveletek itt csak az átfésült levelekre vonatkoznak.</p>
+      <div class="tablewrap"><table id="tTable" class="data"></table></div>
+      <p id="tMore" class="small muted"></p>
+    </div>
+
+    <div id="view-log" class="view" hidden>
+      <div class="card"><h3>Műveleti napló</h3><p class="small muted">A kukába tett levelek 30 napig visszaállíthatók. Az archiválás és az olvasottnak jelölés is visszavonható.</p><div id="logList"></div>
+      <p><button id="btnClearCache" class="btn ghost">Helyi gyorsítótár törlése</button></p></div>
+    </div>
+  </section>
+</main>
+
+<!-- Tömeges művelet sáv -->
+<div id="bulkbar" class="bulkbar" hidden>
+  <span id="bulkCount"></span>
+  <label class="check small"><input type="checkbox" id="keepStarred" checked> csillagozottak megtartása</label>
+  <button class="btn danger" data-act="trash">Kukába</button>
+  <button class="btn" data-act="archive">Archiválás</button>
+  <button class="btn" data-act="read">Olvasottnak jelöl</button>
+  <button class="btn" data-act="unsub" data-only="senders">Leiratkozás</button>
+  <button class="btn" data-act="filter" data-only="senders">Szűrő a jövőre</button>
+  <button class="btn ghost" data-act="clear">Kijelölés törlése</button>
+</div>
+
+<dialog id="modal"><form method="dialog" id="modalForm"><div id="modalBody"></div><div class="row end" id="modalButtons"></div></form></dialog>
+<div id="toast" class="toast" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>
